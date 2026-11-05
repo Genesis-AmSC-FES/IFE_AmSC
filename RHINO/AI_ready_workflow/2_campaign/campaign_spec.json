@@ -2,7 +2,6 @@
   "RHINO_DATA_ROOT": "/global/cfs/cdirs/m3239/2026_FES-AmSC/data/rhino",
   "CAMPAIGN_STORE": "/global/homes/b/bhowmic/campaign-store/IFE",
   "PUBLISH_CAMPAIGN_STORE": "/global/cfs/cdirs/m3239/2026_FES-AmSC/campaigns/IFE",
-  "CAMPAIGN_NAMESPACE": "IFE",
   "ARCHIVE_PREFIX": "rhino",
   "CAMPAIGN_INDEX": "rhino.acx",
   "MODEL_CAMPAIGN_ARCHIVE": "rhino-model-training.aca",

@@ -1,222 +1,142 @@
 # RHINO Campaign Management Layer
 
-This layer organizes the openPMD/ADIOS BP5 datasets produced by the RHINO shim
-layer into date-based HPC Campaign archives and a searchable campaign index. It
-preserves the original datasets as live replicas, creates and records a portable
-TAR copy for each day, and builds a SQLite-backed `.acx` index over the generated
-`.aca` archives. The index provides one entry point for discovering archives and
-their datasets, inspecting campaign metadata, and selecting data for downstream
-queries, feature extraction, and analysis.
+This layer organizes the shim's openPMD/ADIOS BP5 datasets into dated HPC Campaign
+metadata archives (.aca), publishes those archives, and builds a searchable
+SQLite campaign index (.acx) for queries and feature extraction.
 
-The Python entry point, `create_archives.py`, is the canonical implementation for the
-current NERSC workflow.
+Use **campaign.py** as the single entry point. Implementation modules live under
+_internal/; there are no separate Bash entry points or shell configuration files.
+The shim is unchanged.
 
-## Artifact model
+## Quick start
 
-A `.bp5` dataset is an ADIOS dataset directory containing the scientific data.
-A `.aca` file is a small HPC Campaign metadata archive: it identifies datasets,
-run IDs, and the storage replicas from which those datasets may be accessed. The
-scientific payload is not embedded in the `.aca` file.
-
-The workflow creates one campaign archive and one TAR for each configured date:
-
-```text
-Input date directory              Campaign archive          Archival copy
-2026-04-29/*.bp5             ->   rhino-2026-04-29.aca  ->  rhino-2026-04-29.tar
-2026-04-30/*.bp5             ->   rhino-2026-04-30.aca  ->  rhino-2026-04-30.tar
-2026-05-01/*.bp5             ->   rhino-2026-05-01.aca  ->  rhino-2026-05-01.tar
-```
-
-The TAR is not produced by feeding the serialized `.aca` file to `tar`.
-Instead, the script first constructs the exact dataset list for the date-based
-ACA and then uses that same list as the TAR membership list. Consequently, the
-ACA and TAR describe the same set of BP5 datasets. Dataset paths inside the TAR
-remain relative to `RHINO_DATA_ROOT`, allowing `hpc_campaign taridx` to match
-TAR members to the dataset paths recorded in the ACA.
-
-## Archive workflow
-
-```text
-Discover top-level *.bp5 datasets in each configured date directory
-    |
-    v
-Create one date-based .aca and add its live BP5 dataset references
-    |
-    v
-Create one uncompressed TAR from exactly that ACA's dataset list
-    |
-    v
-Write a SHA-256 checksum and create the TAR index
-    |
-    v
-Register the NERSC TAR location in the corresponding .aca
-    |
-    v
-Publish completed .aca files to the shared project campaign store
-    |
-    v
-Build the searchable campaign index (.acx) from the published copies
-```
-
-For each date, `create_archives.py` performs these operations:
-
-1. Loads and validates `campaign_spec.json`.
-2. Discovers top-level `*.bp5` datasets in the configured date directory.
-3. Creates `<ARCHIVE_PREFIX>-<date>.aca` and assigns each dataset its RHINO
-   run ID.
-4. Creates `<TAR_PREFIX>-<date>.tar` from exactly those datasets.
-5. Writes `<tar-name>.sha256` and `<tar-name>.idx`.
-6. Registers the TAR location with that ACA using
-   `hpc_campaign manager ... add-archival-storage`.
-
-HPC Campaign records the location of a replica; it does not copy or upload the
-TAR. File transfer is a separate operational step.
-
-## Current NERSC configuration
-
-The current configuration records one TAR copy per ACA. That copy is stored on
-the NERSC project filesystem under:
-
-```text
-/global/cfs/cdirs/m3239/2026_FES-AmSC/data/rhino/
-```
-
-The generated products have names such as:
-
-```text
-rhino-2026-04-29.tar
-rhino-2026-04-29.tar.sha256
-rhino-2026-04-29.tar.idx
-```
-
-The campaign store containing the ACA metadata is configured as:
-
-```text
-/global/homes/b/bhowmic/campaign-store/IFE/
-```
-
-It contains date-based archives such as:
-
-```text
-rhino-2026-04-29.aca
-rhino-2026-04-30.aca
-rhino-2026-05-01.aca
-```
-
-The ACA files are first created in the private working store. The publication
-stage copies completed ACA files to the shared project store:
-
-```text
-/global/cfs/cdirs/m3239/2026_FES-AmSC/campaigns/IFE/
-```
-
-The authoritative `.acx` index is built in this shared directory after
-publication. The current archive stage still records only the NERSC TAR copy; a
-second facility TAR replica remains part of the later facility handoff.
-
-## Requirements
-
-- Python 3.10 or newer
-- `hpc-campaign` 0.7 with `hpc_campaign` available on `PATH`
-- `tar` and `rsync`
-- RHINO BP5 datasets in the configured input directories
-- `sqlite3` for running the supplied SQL queries directly
-
-Run commands from this directory:
+Activate the IFE environment described in the repository README, then run from
+this directory:
 
 ```bash
 cd RHINO/AI_ready_workflow/2_campaign
+python campaign.py build --dry-run
+python campaign.py build
 ```
+
+**TAR creation is disabled by default.** The default build creates ACAs with live
+BP5 references, publishes the generated ACAs, and rebuilds the shared index.
+To choose explicitly:
+
+```bash
+python campaign.py build --no-tar   # ACAs, publication, and index only
+python campaign.py build --tar      # Also create/check TARs and register replicas
+```
+
+Preview either choice by adding --dry-run. These are examples: a real build
+replaces dated ACAs with the same names. Review the spec and dry run first.
+
+## Artifact model and execution order
+
+A .bp5 dataset contains the scientific data. A .aca is metadata pointing to
+those datasets and their storage replicas; it does not embed the payload.
+The .acx indexes the published ACAs for discovery and downstream analysis.
+
+For each non-empty INPUT_DIRS entry, the workflow creates one ACA named
+<ARCHIVE_PREFIX>-<directory-name>.aca. With --tar, it also creates
+<TAR_PREFIX>-<directory-name>.tar from exactly that ACA's BP5 dataset list,
+writes a SHA-256 checksum, creates a TAR index, and registers the TAR replica.
+TAR members remain relative to RHINO_DATA_ROOT.
+
+A build runs these stages in order and stops at the first failure:
+
+1. Validate configuration, executables, input paths, and unique archive names.
+2. Create dated ACAs. With --tar, create/check TARs and register their replicas.
+3. Publish only the ACAs generated in this build using rsync --checksum, then
+   verify the copied files with SHA-256.
+4. Build an index of all published <ARCHIVE_PREFIX>-*.aca files, including any
+   previously published dates and model-training ACA. Validate the new index
+   before replacing CAMPAIGN_INDEX.
+
+The first dataset in each dated ACA uses hpc_campaign's --truncate option.
+Rebuilding an ACA replaces its prior metadata, including prior TAR registrations.
+A later build with --no-tar leaves existing TAR files alone but does not register
+them in the rebuilt ACA. Other published ACA files are retained.
+
+A whole-build dry run carries planned ACA paths between stages, so it works
+before the working store, published store, or index exists. It validates existing
+inputs and tool availability and prints commands without creating artifacts.
+It does not prove that the destination is writable or that a real command will succeed.
+
+## Requirements
+
+- Python 3.10 or newer.
+- hpc_campaign on PATH with manager, taridx (for --tar), and index support.
+  Use the source revision documented in the repository environment instructions;
+  the version number alone does not establish index support.
+- An ADIOS2 build with Campaign support, as documented for the IFE environment.
+- rsync for build/publish; tar only when --tar is enabled.
+- BP5 datasets in the configured input directories.
+- sqlite3 CLI for running the supplied SQL queries (Python's SQLite module is
+  used to validate generated indexes).
 
 ## Configuration
 
-The Python workflow reads `campaign_spec.json`.
+All commands read campaign_spec.json beside campaign.py by default. Override it
+with --spec /path/to/campaign_spec.json after the subcommand. Edit the checked-in
+NERSC paths to suit your own account, facility, or computer.
 
 | Setting | Purpose |
 | --- | --- |
-| `RHINO_DATA_ROOT` | Root directory used to resolve and record BP5 dataset paths |
-| `CAMPAIGN_STORE` | Private working directory containing generated ACA files |
-| `PUBLISH_CAMPAIGN_STORE` | Shared project directory receiving completed ACA files and the authoritative index |
-| `CAMPAIGN_NAMESPACE` | Logical campaign name shared by the archive and index configuration |
-| `ARCHIVE_PREFIX` | Prefix for date-based ACA names, such as `rhino` |
-| `CAMPAIGN_INDEX` | Index path; a relative path is resolved from `PUBLISH_CAMPAIGN_STORE` |
-| `TAR_OUTPUT_DIR` | Directory in which TAR products are created |
-| `TAR_PREFIX` | Prefix for date-based TAR names, such as `rhino` |
-| `TAR_STORAGE_SYSTEM` | HPC Campaign storage type, currently `fs` |
-| `TAR_STORAGE_HOST` | Host label recorded for the TAR replica, currently `NERSC` |
-| `INPUT_DIRS` | Date directories to scan under `RHINO_DATA_ROOT` |
+| RHINO_DATA_ROOT | Existing root for BP5 input paths |
+| INPUT_DIRS | Non-empty list of relative date directories under RHINO_DATA_ROOT |
+| CAMPAIGN_STORE | Working directory for generated ACAs; created when needed |
+| PUBLISH_CAMPAIGN_STORE | Separate publication directory for ACAs and the authoritative index |
+| ARCHIVE_PREFIX | Dated ACA prefix, currently rhino |
+| CAMPAIGN_INDEX | Index path, currently rhino.acx; relative paths resolve under PUBLISH_CAMPAIGN_STORE |
+| TAR_OUTPUT_DIR | Only with --tar: absolute output directory or path relative to RHINO_DATA_ROOT |
+| TAR_PREFIX | Only with --tar: daily TAR filename prefix |
+| TAR_STORAGE_SYSTEM | Only with --tar: storage type (Kronos, HPSS, fs, https, or S3) |
+| TAR_STORAGE_HOST | Only with --tar: stable host/site label recorded for the replica |
+| MODEL_CAMPAIGN_ARCHIVE | For model: separate model provenance ACA filename |
+| MODEL_PROVENANCE_ROOT | For model: root containing provenance JSON files |
+| MODEL_RUN_RECORD_DIR | For model: directory of completed MLflow run records |
 
-Each `INPUT_DIRS` entry must be relative to `RHINO_DATA_ROOT`. Only
-top-level `*.bp5` entries are discovered; the search is not recursive.
+Only top-level *.bp5 entries are discovered; discovery is not recursive.
+Input directories must stay under RHINO_DATA_ROOT, must not repeat, and must have
+unique final directory names. TAR_OUTPUT_DIR must not be inside an input directory.
+TAR settings are not required or validated when TAR creation is disabled.
+Use absolute paths for portability; working/publication/model paths otherwise
+resolve from the shell's current working directory.
 
-## Running archive creation
+The example spec uses a private ACA store at
+/global/homes/b/bhowmic/campaign-store/IFE and a shared publication store at
+/global/cfs/cdirs/m3239/2026_FES-AmSC/campaigns/IFE. When enabled, TAR products go
+under /global/cfs/cdirs/m3239/2026_FES-AmSC/data/rhino by default. Publication
+copies ACA metadata only; it does not transfer BP5 payloads or TAR files.
 
-Preview discovery, date grouping, and generated commands without modifying
-files:
+## Individual stages and TAR reuse
 
-```bash
-python create_archives.py --dry-run
-```
-
-Create the ACAs, TAR products, and NERSC replica registrations:
-
-```bash
-python create_archives.py
-```
-
-The first dataset added to each ACA uses `--truncate`; therefore, an existing ACA
-with the same date-based name is replaced during a real archive build.
-
-Existing TARs are reused only if their SHA-256 checksum succeeds and their
-members match the associated ACA dataset list. If an older TAR contains the
-whole date directory or otherwise differs from the ACA, the script stops and
-requests an explicit rebuild:
+You can still run one stage for inspection or recovery through the same entry point:
 
 ```bash
-python create_archives.py --rebuild-tars
+python campaign.py archive --spec campaign_spec.json --dry-run
+python campaign.py archive --spec campaign_spec.json --tar
+python campaign.py publish --spec campaign_spec.json --dry-run
+python campaign.py publish --spec campaign_spec.json
+python campaign.py index --spec campaign_spec.json
 ```
 
-This option replaces the TAR, checksum, and TAR index. Use it deliberately
-because rebuilding a large daily TAR may be expensive.
+Standalone publish selects all existing <ARCHIVE_PREFIX>-*.aca files in the working
+store, including the model ACA. Standalone index selects all matching published
+ACAs. Unlike a whole-build dry run, individual publish/index dry runs need their
+existing source ACAs to discover what to process.
 
-A different specification may be supplied with:
+With --tar, an existing TAR is reused only after checksum verification and a
+check that its members match the associated ACA dataset list. Missing or stale
+TAR indexes are regenerated. To replace an existing TAR and its sidecars:
 
 ```bash
-python create_archives.py --spec /path/to/campaign_spec.json
+python campaign.py build --tar --rebuild-tars
 ```
 
-## Publishing campaign archives
-
-`publish_campaign.py` is the required stage between archive creation and index
-creation. It finds completed `<ARCHIVE_PREFIX>-*.aca` files in
-`CAMPAIGN_STORE` and copies only those ACA files to
-`PUBLISH_CAMPAIGN_STORE` with `rsync -a --checksum`. It does not copy a
-personal `.acx` index or delete older published archives.
-
-Preview the source archives, destination, and rsync command without changing
-files:
-
-```bash
-python publish_campaign.py --dry-run
-```
-
-Publish the completed ACA files:
-
-```bash
-python publish_campaign.py
-```
-
-After rsync completes, the script calculates SHA-256 digests of the source and
-published ACA files and stops if any copy is missing or differs. Index creation
-must run only after this stage succeeds.
-
-The complete Python workflow order is:
-
-```bash
-python create_archives.py
-python publish_campaign.py
-python create_index.py
-```
+--rebuild-tars requires --tar. Large daily TARs can be expensive to rebuild.
+HPC Campaign records a replica location; it does not upload the TAR.
 
 ## Using the workflow at the RHINO facility
 
@@ -225,11 +145,12 @@ facility, scientists should configure:
 
 - `RHINO_DATA_ROOT` for the facility's RHINO output root.
 - `INPUT_DIRS` for the completed date directories.
-- `CAMPAIGN_STORE` for the facility's ACA metadata store.
+- `CAMPAIGN_STORE` for the facility's working ACA metadata store.
+- `PUBLISH_CAMPAIGN_STORE` for a separate published ACA store.
 - `TAR_OUTPUT_DIR` for durable facility archive storage.
 - `TAR_STORAGE_HOST` with a short, stable facility host or site label.
 
-Running the workflow there will create one ACA and one local TAR per date and
+Running `python campaign.py build --tar` there creates one ACA and one local TAR per date and
 register the facility TAR as the first archival replica. The facility can keep
 this TAR as its retained copy.
 
@@ -257,33 +178,13 @@ current NERSC run.
 
 ## Campaign index
 
-After publication, `create_index.py` builds the authoritative searchable
-`.acx` index directly in `PUBLISH_CAMPAIGN_STORE`:
-
-```bash
-python create_index.py --dry-run
-python create_index.py
-```
-
-It discovers archives matching `ARCHIVE_PREFIX*.aca` in the published store,
-recreates `CAMPAIGN_INDEX` there, registers the published ACA paths, and lists
-the resulting index. If ACA files are republished later, rebuild the index.
-
-## Bash entry points
-
-Shell entry points remain available for compatibility and read
-`config_campaign.sh`:
-
-```bash
-bash create_archives.sh --dry-run
-bash create_archives.sh
-bash create_archives.sh --rebuild-tars
-bash create_index.sh
-```
-
-Use either the Python or Bash archive entry point for a given build. The Python
-entry point documents and enforces the current ACA-driven TAR membership and is
-recommended for the NERSC workflow.
+The index is built in a unique temporary directory beside CAMPAIGN_INDEX.
+The workflow passes the published store explicitly to hpc_campaign and selects
+archive filenames with wildcard matching. After index creation and listing
+succeed, it checks SQLite integrity and the indexed archive count, then replaces
+the authoritative index. An index-stage failure preserves the previous ACX.
+Earlier successful stages remain in place; the build is not a transaction across
+ACAs, publication, and indexing. Rebuild the index after republishing ACA metadata.
 
 ## SQL queries
 
@@ -315,7 +216,7 @@ Each record contains:
   train/validation/test sizes, hyperparameters, source Git state, runtime, and
   artifact checksums.
 
-`create_model_campaign.py` validates every completed record and rebuilds the
+`campaign.py model` validates every completed record and rebuilds the
 separate `rhino-model-training.aca`. Each ACA dataset is named
 `mlflow-run-<run-id>` and points to its JSON provenance record. Rebuilding from
 all records keeps the result deterministic and avoids duplicate ACA entries.
@@ -323,21 +224,21 @@ all records keeps the result deterministic and avoids duplicate ACA entries.
 Preview the operation first:
 
 ```bash
-python create_model_campaign.py --dry-run
+python campaign.py model --dry-run
 ```
 
 After at least one MLflow upload has produced a record, create the ACA:
 
 ```bash
-python create_model_campaign.py
+python campaign.py model
 ```
 
 Then run the normal publication sequence:
 
 ```bash
-python publish_campaign.py --dry-run
-python publish_campaign.py
-python create_index.py
+python campaign.py publish --dry-run
+python campaign.py publish
+python campaign.py index
 ```
 
 The existing publication glob includes `rhino-model-training.aca`, so it is
@@ -349,3 +250,35 @@ separate ACA files.
 The related settings in `campaign_spec.json` are
 `MODEL_CAMPAIGN_ARCHIVE`, `MODEL_PROVENANCE_ROOT`, and
 `MODEL_RUN_RECORD_DIR`.
+
+## Interactive campaign checks
+
+Open [tests/campaign_validation.ipynb](tests/campaign_validation.ipynb) in JupyterLab
+and select a Python kernel from the IFE environment. Run the notebook cells in
+order. The first cell finds campaign_spec.json; set SPEC_FILE explicitly if you
+open the notebook from elsewhere. Review ARCHIVE_NAME, ACA_VARIABLE, STEP, and
+the slice settings to inspect a specific run or quantity.
+
+The notebook demonstrates:
+
+- bpls metadata/attribute listings and small data dumps through an ACA;
+- bounded Python reads and exact slice comparisons with source BP5 data;
+- read-only SQL queries against the published ACX and archive/dataset counts;
+- scientific query examples with the selected archive supplied as a parameter;
+- working/published ACA checksum comparison and optional TAR verification.
+
+It opens campaign data and SQLite files read-only and never creates or publishes
+archives. TAR verification is disabled by default; enable VERIFY_TAR only when
+TAR products exist and you intend to read the entire TAR for checksum validation.
+Missing optional sources/checks are reported as SKIP; empty scientific queries
+are reported as EMPTY. Neither is a PASS.
+
+If the IFE kernel is not listed, run this once from the activated IFE environment,
+then refresh JupyterLab's kernel list:
+
+~~~bash
+python -m ipykernel install --user --name IFE --display-name "Python (IFE)"
+~~~
+
+These are user-facing checks on existing campaign products. They do not
+exhaustively verify every array or storage replica.

@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
-import json
 import re
 import shlex
 import subprocess
@@ -13,49 +11,7 @@ from pathlib import Path
 from typing import Any
 
 
-DEFAULT_SPEC = Path(__file__).with_name("campaign_spec.json")
 RUN_ID_PATTERN = re.compile(r"\d{2}-\d{2}-\d{2}.*")
-SUPPORTED_TAR_STORAGE_SYSTEMS = {"Kronos", "HPSS", "fs", "https", "S3"}
-
-
-def load_spec(path: Path) -> dict[str, Any]:
-    """Load and validate the archive-related campaign settings."""
-    with path.open(encoding="utf-8") as stream:
-        spec = json.load(stream)
-
-    required = {
-        "RHINO_DATA_ROOT": str,
-        "CAMPAIGN_STORE": str,
-        "CAMPAIGN_NAMESPACE": str,
-        "ARCHIVE_PREFIX": str,
-        "INPUT_DIRS": list,
-        "TAR_OUTPUT_DIR": str,
-        "TAR_PREFIX": str,
-        "TAR_STORAGE_SYSTEM": str,
-        "TAR_STORAGE_HOST": str,
-    }
-    for key, expected_type in required.items():
-        if key not in spec:
-            raise ValueError(f"Missing required setting: {key}")
-        if not isinstance(spec[key], expected_type):
-            raise TypeError(
-                f"Setting '{key}' must be {expected_type.__name__}, "
-                f"not {type(spec[key]).__name__}"
-            )
-
-    if not spec["INPUT_DIRS"]:
-        raise ValueError("INPUT_DIRS must contain at least one directory")
-    if not all(isinstance(item, str) and item for item in spec["INPUT_DIRS"]):
-        raise TypeError("Every INPUT_DIRS entry must be a non-empty string")
-    if not spec["TAR_PREFIX"]:
-        raise ValueError("TAR_PREFIX must not be empty")
-    if spec["TAR_STORAGE_SYSTEM"] not in SUPPORTED_TAR_STORAGE_SYSTEMS:
-        allowed = ", ".join(sorted(SUPPORTED_TAR_STORAGE_SYSTEMS))
-        raise ValueError(f"TAR_STORAGE_SYSTEM must be one of: {allowed}")
-    if not spec["TAR_STORAGE_HOST"]:
-        raise ValueError("TAR_STORAGE_HOST must not be empty")
-
-    return spec
 
 
 def resolve_from_root(data_root: Path, configured_path: str) -> Path:
@@ -369,94 +325,50 @@ def register_tar_replicas(
         ]
         run_command(command, cwd=data_root, dry_run=dry_run)
 
-def create_archives(
-    spec: dict[str, Any],
-    *,
-    dry_run: bool = False,
-    rebuild_tars: bool = False,
-) -> None:
-    """Create date-based ACAs, matching TARs, and NERSC TAR replicas."""
-    data_root = Path(spec["RHINO_DATA_ROOT"]).expanduser().resolve()
-    campaign_store = Path(spec["CAMPAIGN_STORE"]).expanduser()
-    archive_prefix = spec["ARCHIVE_PREFIX"]
-
-    if not data_root.is_dir():
-        raise FileNotFoundError(f"RHINO data root does not exist: {data_root}")
-    input_directories = validate_input_directories(
-        data_root, spec["INPUT_DIRS"]
-    )
-    datasets = discover_datasets(input_directories)
+def plan_archives(spec, *, tar=False):
+    """Validate all input and output names before creating any artifacts."""
+    root = Path(spec["RHINO_DATA_ROOT"]).expanduser().resolve()
+    if not root.is_dir():
+        raise FileNotFoundError(f"RHINO data root does not exist: {root}")
+    directories = validate_input_directories(root, spec["INPUT_DIRS"])
+    if len(set(directories)) != len(directories):
+        raise ValueError("INPUT_DIRS contains duplicate directories")
+    names = [archive_name_for_directory(d, spec["ARCHIVE_PREFIX"]) for d in directories]
+    if len(set(names)) != len(names):
+        raise ValueError("Input directories must have unique final directory names")
+    datasets = discover_datasets(directories)
     if not datasets:
         raise FileNotFoundError("No .bp5 datasets were discovered")
+    if tar:
+        output = resolve_from_root(root, spec["TAR_OUTPUT_DIR"]).resolve()
+        for directory in directories:
+            if output.is_relative_to(directory):
+                raise ValueError(f"TAR_OUTPUT_DIR cannot be inside an input directory: {directory}")
+    return root, directories, datasets
 
-    print(f"Discovered {len(datasets)} dataset(s).")
+
+def create_archives(spec, *, dry_run=False, tar=False, rebuild_tars=False):
+    """Create dated ACAs; TAR creation and replica registration are opt-in."""
+    if rebuild_tars and not tar:
+        raise ValueError("--rebuild-tars requires --tar")
+    root, directories, datasets = plan_archives(spec, tar=tar)
+    store = Path(spec["CAMPAIGN_STORE"]).expanduser().resolve()
+    if not dry_run:
+        store.mkdir(parents=True, exist_ok=True)
     archive_datasets = create_campaign_archives(
-        datasets=datasets,
-        input_directories=input_directories,
-        data_root=data_root,
-        campaign_store=campaign_store,
-        archive_prefix=archive_prefix,
-        dry_run=dry_run,
+        datasets=datasets, input_directories=directories, data_root=root,
+        campaign_store=store, archive_prefix=spec["ARCHIVE_PREFIX"], dry_run=dry_run,
     )
-    archive_count = len(archive_datasets)
-    print(f"Dated archive count: {archive_count}")
-
-    tar_output_dir = resolve_from_root(
-        data_root, spec["TAR_OUTPUT_DIR"]
-    ).resolve()
-    tar_paths = create_tar_archives(
-        archive_datasets=archive_datasets,
-        data_root=data_root,
-        tar_output_dir=tar_output_dir,
-        tar_prefix=spec["TAR_PREFIX"],
-        rebuild_tars=rebuild_tars,
-        dry_run=dry_run,
-    )
-    register_tar_replicas(
-        archive_datasets=archive_datasets,
-        tar_paths=tar_paths,
-        data_root=data_root,
-        campaign_store=campaign_store,
-        storage_system=spec["TAR_STORAGE_SYSTEM"],
-        storage_host=spec["TAR_STORAGE_HOST"],
-        dry_run=dry_run,
-    )
-
-    print(
-        f"\nCampaign archive creation complete: {archive_count} archive(s), "
-        f"{len(tar_paths)} TAR file(s), one campaign archive per date."
-    )
-
-def main() -> None:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Create RHINO TAR files and campaign archives from BP5 datasets."
+    if tar:
+        tar_paths = create_tar_archives(
+            archive_datasets=archive_datasets, data_root=root,
+            tar_output_dir=resolve_from_root(root, spec["TAR_OUTPUT_DIR"]).resolve(),
+            tar_prefix=spec["TAR_PREFIX"], rebuild_tars=rebuild_tars, dry_run=dry_run,
         )
-    )
-    parser.add_argument(
-        "--spec",
-        type=Path,
-        default=DEFAULT_SPEC,
-        help=f"Campaign JSON specification (default: {DEFAULT_SPEC})",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Discover inputs and print all commands without changing files.",
-    )
-    parser.add_argument(
-        "--rebuild-tars",
-        action="store_true",
-        help="Replace TAR, checksum, and TAR index files instead of reusing them.",
-    )
-    args = parser.parse_args()
-
-    create_archives(
-        load_spec(args.spec),
-        dry_run=args.dry_run,
-        rebuild_tars=args.rebuild_tars,
-    )
-
-
-if __name__ == "__main__":
-    main()
+        register_tar_replicas(
+            archive_datasets=archive_datasets, tar_paths=tar_paths, data_root=root,
+            campaign_store=store, storage_system=spec["TAR_STORAGE_SYSTEM"],
+            storage_host=spec["TAR_STORAGE_HOST"], dry_run=dry_run,
+        )
+    print(f"\n{'Planned' if dry_run else 'Created'} {len(archive_datasets)} dated ACA(s); TAR {'enabled' if tar else 'disabled'}.")
+    return [store / name for name in archive_datasets]

@@ -501,7 +501,7 @@ MLflow run URL, model URI, optional registry name/version, metrics, and the full
 URL query parameters are not stored.
 
 The model stays in MLflow. The JSON receipt is the small catalogable object used
-by `AI_ready_workflow/2_campaign/create_model_campaign.py` to build the separate
+by `AI_ready_workflow/2_campaign/campaign.py model` to build the separate
 `rhino-model-training.aca`. Re-running an upload for the same MLflow run ID
 atomically replaces that run's receipt; rebuilding the ACA reads all completed
 receipts.

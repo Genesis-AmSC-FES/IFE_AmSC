@@ -1,5 +1,16 @@
 {
   "schema_version": 1,
+  "workflow": {
+    "campaign_index": "/global/cfs/cdirs/m3239/2026_FES-AmSC/campaigns/IFE/rhino.acx",
+    "campaign_store": "/global/cfs/cdirs/m3239/2026_FES-AmSC/campaigns/IFE",
+    "query_dir": "../2_campaign/queries",
+    "archive_pattern": "rhino-20%.aca",
+    "missing_values": "report",
+    "output": {
+      "mode": "versioned",
+      "dataset_root": "/global/cfs/cdirs/m3239/2026_FES-AmSC/data/rhino/ml-datasets"
+    }
+  },
   "metadata": [
     {
       "key": "simulation_date",

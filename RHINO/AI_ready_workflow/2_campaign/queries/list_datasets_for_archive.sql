@@ -4,6 +4,6 @@
 SELECT d.datasetid, d.dsid, d.name
 FROM datasets d
 JOIN archives a ON d.archiveid = a.archiveid
-WHERE a.name = 'IFE/rhino1.aca'
+WHERE a.name = :archive_name
 ORDER BY d.datasetid
 LIMIT 50;

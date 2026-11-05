@@ -18,7 +18,7 @@ for module_dir in (str(FEATURE_DIR), str(TRAINING_DIR)):
     if module_dir not in sys.path:
         sys.path.insert(0, module_dir)
 
-from dataset_provenance import persist_explicit_dataset, persist_versioned_dataset
+from _feature.dataset_provenance import persist_explicit_dataset, persist_versioned_dataset
 from dataset_tracking import log_mlflow_dataset_inputs, resolve_dataset_manifest
 
 

@@ -3,52 +3,11 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 import shlex
 import subprocess
 from typing import Any
-
-
-BASE_DIR = Path(__file__).resolve().parent
-DEFAULT_CONFIG = BASE_DIR / "campaign_spec.json"
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description=(
-            "Create rhino-model-training.aca from the durable provenance "
-            "records written after successful MLflow uploads."
-        )
-    )
-    parser.add_argument(
-        "--config",
-        type=Path,
-        default=DEFAULT_CONFIG,
-        help=f"Campaign configuration (default: {DEFAULT_CONFIG})",
-    )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="Validate records and print hpc_campaign commands without writing.",
-    )
-    return parser.parse_args()
-
-
-def load_config(path: Path) -> dict[str, Any]:
-    with path.open(encoding="utf-8") as stream:
-        config = json.load(stream)
-    required = (
-        "CAMPAIGN_STORE",
-        "MODEL_CAMPAIGN_ARCHIVE",
-        "MODEL_PROVENANCE_ROOT",
-        "MODEL_RUN_RECORD_DIR",
-    )
-    missing = [name for name in required if not config.get(name)]
-    if missing:
-        raise ValueError(f"Missing campaign configuration: {', '.join(missing)}")
-    return config
 
 
 def load_records(record_dir: Path) -> list[tuple[Path, dict[str, Any]]]:
@@ -99,17 +58,15 @@ def campaign_command(
     return command
 
 
-def main() -> None:
-    args = parse_args()
-    config = load_config(args.config.resolve())
-    campaign_store = Path(config["CAMPAIGN_STORE"]).resolve()
+def create_model_campaign(config, *, dry_run=False) -> None:
+    campaign_store = Path(config["CAMPAIGN_STORE"]).expanduser().resolve()
     archive_name = str(config["MODEL_CAMPAIGN_ARCHIVE"])
-    provenance_root = Path(config["MODEL_PROVENANCE_ROOT"]).resolve()
-    record_dir = Path(config["MODEL_RUN_RECORD_DIR"]).resolve()
+    provenance_root = Path(config["MODEL_PROVENANCE_ROOT"]).expanduser().resolve()
+    record_dir = Path(config["MODEL_RUN_RECORD_DIR"]).expanduser().resolve()
 
     if not record_dir.is_dir():
         message = f"No MLflow registry directory exists yet: {record_dir}"
-        if args.dry_run:
+        if dry_run:
             print(message)
             return
         raise FileNotFoundError(message)
@@ -117,12 +74,12 @@ def main() -> None:
     records = load_records(record_dir)
     if not records:
         message = f"No completed MLflow run records found in {record_dir}"
-        if args.dry_run:
+        if dry_run:
             print(message)
             return
         raise RuntimeError(message)
 
-    if not args.dry_run:
+    if not dry_run:
         campaign_store.mkdir(parents=True, exist_ok=True)
 
     for index, (record_path, record) in enumerate(records):
@@ -142,12 +99,10 @@ def main() -> None:
             truncate=index == 0,
         )
         print(shlex.join(command))
-        if not args.dry_run:
+        if not dry_run:
             subprocess.run(command, cwd=provenance_root, check=True)
 
-    action = "Would create" if args.dry_run else "Created"
+    action = "Would create" if dry_run else "Created"
     print(f"{action} {archive_name} with {len(records)} completed MLflow run(s).")
 
 
-if __name__ == "__main__":
-    main()

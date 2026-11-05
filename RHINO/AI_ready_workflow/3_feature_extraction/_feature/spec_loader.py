@@ -25,6 +25,8 @@ def _validate_feature(spec: Any, *, expected_role: str, position: int) -> None:
     _require(spec, {"key", "role", "source"}, context=context)
     if not isinstance(spec["key"], str) or not spec["key"]:
         raise TypeError(f"{context} key must be a non-empty string")
+    if spec["key"] in {"archive", "datasetid", "run_id"}:
+        raise ValueError(f"{context} key conflicts with a campaign identity column")
     if spec["role"] != expected_role:
         raise ValueError(
             f"{context} role must be {expected_role!r}, not {spec['role']!r}"
@@ -99,4 +101,47 @@ def load_feature_spec(path: str | Path) -> dict[str, Any]:
         "inputs": document["inputs"],
         "outputs": document["outputs"],
         "features": features,
+        "workflow": document.get("workflow"),
+    }
+
+
+def load_workflow(specification: dict[str, Any], spec_path: str | Path) -> dict[str, Any]:
+    """Resolve execution settings from JSON relative to that JSON file."""
+    settings = specification.get("workflow")
+    if not isinstance(settings, dict):
+        raise ValueError("feature_spec.json must include a workflow object with campaign and output settings")
+    _require(settings, {"campaign_index", "campaign_store", "query_dir", "archive_pattern", "output"}, context="workflow")
+    for key in ("campaign_index", "campaign_store", "query_dir", "archive_pattern"):
+        if not isinstance(settings[key], str) or not settings[key].strip():
+            raise ValueError(f"workflow.{key} must be a non-empty string")
+    base = Path(spec_path).expanduser().resolve().parent
+    def resolve(value: str) -> Path:
+        path = Path(value).expanduser()
+        return (path if path.is_absolute() else base / path).resolve()
+    output = settings["output"]
+    if not isinstance(output, dict):
+        raise ValueError("workflow.output must be an object")
+    mode = output.get("mode")
+    if mode not in {"versioned", "export"}:
+        raise ValueError("workflow.output.mode must be 'versioned' or 'export'")
+    destination = "dataset_root" if mode == "versioned" else "path"
+    if not isinstance(output.get(destination), str) or not output[destination].strip():
+        raise ValueError(f"workflow.output.{destination} must be a non-empty path")
+    other = "path" if mode == "versioned" else "dataset_root"
+    if other in output:
+        raise ValueError(f"Remove workflow.output.{other} when mode is {mode!r}")
+    output_path = resolve(output[destination])
+    if mode == "export" and output_path.suffix.lower() != ".csv":
+        raise ValueError("Export output path must end in .csv")
+    missing_values = settings.get("missing_values", "report")
+    if missing_values not in {"report", "error"}:
+        raise ValueError("workflow.missing_values must be 'report' or 'error'")
+    return {
+        "campaign_index": resolve(settings["campaign_index"]),
+        "campaign_store": resolve(settings["campaign_store"]),
+        "query_dir": resolve(settings["query_dir"]),
+        "archive_pattern": settings["archive_pattern"],
+        "output_mode": mode,
+        "output_path": output_path,
+        "missing_values": missing_values,
     }

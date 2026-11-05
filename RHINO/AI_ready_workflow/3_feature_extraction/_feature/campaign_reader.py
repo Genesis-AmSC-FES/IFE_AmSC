@@ -8,7 +8,7 @@ from typing import Any
 
 import pandas as pd
 
-from campaign_adios import load_adios_feature_table
+from .campaign_adios import load_adios_feature_table
 
 
 IDENTITY_COLUMNS = ["archive", "datasetid", "run_id"]
@@ -16,7 +16,9 @@ IDENTITY_COLUMNS = ["archive", "datasetid", "run_id"]
 
 def read_sql_file(query_dir: str | Path, query_name: str) -> str:
     """Read one named SQL query from the configured query directory."""
-    query_path = Path(query_dir) / query_name
+    query_path = (Path(query_dir) / query_name).resolve()
+    if not query_path.is_relative_to(Path(query_dir).resolve()):
+        raise ValueError(f"Feature query must stay under query_dir: {query_name}")
     if not query_path.is_file():
         raise FileNotFoundError(f"Feature query does not exist: {query_path}")
     return query_path.read_text(encoding="utf-8")
@@ -30,9 +32,10 @@ def load_sql_feature(
 ) -> pd.DataFrame:
     """Execute one SQL feature specification and normalize its output column."""
     query = read_sql_file(query_dir, spec["query"])
-    with sqlite3.connect(acx_path) as connection:
+    with sqlite3.connect(Path(acx_path).resolve().as_uri() + "?mode=ro", uri=True) as connection:
+        connection.execute("PRAGMA query_only=ON")
         frame = pd.read_sql_query(
-            query,
+            "SELECT * FROM (\n" + query.strip().rstrip(";") + "\n) WHERE archive LIKE :archive_name",
             connection,
             params={"archive_name": archive_name},
         )
