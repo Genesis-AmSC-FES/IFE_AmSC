@@ -1,119 +1,120 @@
-# Phoenix HDF5 to openPMD/BP5 Shim
+# Phoenix laser and target conversion
 
-This component converts UCLA Phoenix laser-facility HDF5 data into run-oriented openPMD Series stored with the ADIOS2 BP5 engine.
+Convert Phoenix HDF5 acquisitions to openPMD/ADIOS2 BP5 using **`convert_laser.py`**.
+The same entrypoint handles laser and target data, individual files, and directories.
 
-## Responsibilities
+## Code structure
 
-The shim:
+| File | Purpose |
+| --- | --- |
+| `convert_laser.py` | Command line entrypoint: discover inputs, identify acquisition type, group files by run, and start conversion. |
+| `laser_shim.py` | Python API and coordinator: read a run, assemble its metadata, and write the output. |
+| `conversion/reader.py` | Read HDF5 files, select recorded events, and order overflow segments. Edit source-format mappings here when saved data changes. |
+| `conversion/schema.py` | Build the output metadata sections and apply field and unit mappings. |
+| `conversion/writer.py` | Write events to BP5 and publish completed output. |
+| `conversion/__init__.py` | Package version. |
+| `convert_laser.slurm` | Run the converter in a Perlmutter Slurm allocation. |
+| `tests/developer/test_*.py` | Automated converter and checker tests. |
+| `tests/developer/acquisition_checks.py` | Compare an HDF5 acquisition with its converted BP5 output. |
+| `tests/acquisition_validation.ipynb` | Compare one selected HDF5 file with its BP5 output, inspect metadata, and plot matching records. |
 
-1. discovers production HDF5 inputs from immediate date-named directories and target_data;
-2. excludes documentation, campaign, MLrun, older-data, cache, and BP5-output trees;
-3. identifies files by recorded run number and run date;
-4. orders rollover segments by their first valid epoch;
-5. normalizes scalar PVs, traces, coordinates, images, timestamps, and source metadata;
-6. discovers only variables present in each run;
-7. maps quantities into the agreed Phoenix openPMD mesh namespaces; and
-8. writes one BP5 Series per logical run.
+`legacy/` contains the earlier implementation; the converter does not import it.
+`logs/` contains batch manifests, code snapshots, submission records, and job logs.
+Both directories are excluded from Git.
 
-## Run and iteration model
+## Environment
 
-- One logical run becomes one openPMD Series.
-- One recorded event becomes one openPMD iteration.
-- Multiple HDF5 files with the same run number and date are treated as rollover segments and stacked in event-time order.
-- eventIndex is continuous across all segments.
-- sourceFileIndex identifies the contributing HDF5 file.
-- sourceEventIndex preserves the original HDF5 row.
-- shotNumber remains an iteration attribute and is not used as the iteration key.
+Use Python 3.10+ with `numpy`, `h5py`, and `openpmd-api` built with ADIOS2 BP5 support.
+On Perlmutter, activate the existing environment:
 
-The output filename is:
+```bash
+module load python
+conda activate IFE_AmSC
+```
 
-    run-<run_id>-<YYYY-MM-DD>.bp5
+Run the commands below from `1_shim/`. Set the output location once:
 
-No hash or acquisition-mode suffix is used. Shot, alignment, and target classification is stored in metadata.
+```bash
+export LASER_BP_OUT_DIR=/global/cfs/cdirs/m3239/2026_FES-AmSC/data/laser/bp_output
+```
 
-## Default paths
+## Conversion examples
 
-- Input root: /global/cfs/cdirs/m3239/2026_FES-AmSC/data/laser
-- Output directory: /global/cfs/cdirs/m3239/2026_FES-AmSC/data/laser/bp_output
-- Documentation directory: <input root>/documentation
+### One HDF5 file
 
-Overrides:
+```bash
+python convert_laser.py /path/to/acquisition.h5 \
+  --out-dir "$LASER_BP_OUT_DIR"
+```
 
-- LASER_ROOT changes the source root.
-- LASER_BP_OUT_DIR changes the BP5 destination.
-- LASER_DOCUMENTATION_DIR changes the documentation/PV metadata source.
-- LASER_SHIM_DIR tells the Slurm wrapper where this component is installed.
-- LASER_CONDA_ENV changes the Conda environment used by the batch job.
+### Multiple HDF5 files
 
-## Batch conversion
+```bash
+python convert_laser.py /path/to/acquisition.h5 /path/to/acquisition_1.h5 \
+  --out-dir "$LASER_BP_OUT_DIR"
+```
 
-From this directory:
+Files from the same run, date, and acquisition type are combined into one output.
+Pass all overflow segments together. Files belonging to different runs produce
+separate outputs. Only recorded events become iterations; unused preallocated
+rows do not create output events.
 
-    sbatch convert_laser.slurm
+### A directory containing HDF5 files
 
-The Slurm wrapper invokes laserWrite_multi.py once on the complete source root so files belonging to the same run can be grouped. Existing outputs are skipped. Conversion failures are reported while unrelated runs continue.
+```bash
+python convert_laser.py /path/to/acquisition_directory \
+  --out-dir "$LASER_BP_OUT_DIR" --dry-run
+```
 
-To use alternate locations:
+`--dry-run` previews file grouping and recorded event counts without writing.
+Remove it to convert. A directory can contain multiple runs and nested acquisition
+folders. Use the preview to check input validity before submitting a batch.
 
-    sbatch --export=ALL,LASER_DATA_ROOT=/path/to/laser,LASER_BP_OUT_DIR=/path/to/bp_output,LASER_CONDA_ENV=IFE_AmSC convert_laser.slurm
+The acquisition type is detected automatically when the file metadata, filename,
+or directory identifies it. For ambiguous files, add `--stream laser` or
+`--stream target` after confirming their type.
 
-## Interactive conversion
+Outputs are named `laser-run-<id>-<date>.bp5` or
+`targetDiagnostics-run-<id>-<date>.bp5`. Each BP5 directory is one logical output.
+Existing outputs are never overwritten; add `--skip-existing` when resuming the
+same conversion. Separate invocations do not append overflow segments to an
+existing output. Optional metadata overrides can be supplied with
+`--metadata /path/to/metadata.json`. See `python convert_laser.py --help` for options.
 
-For a small test or controlled rerun on an appropriate node:
+## Slurm jobs
 
-    python laserWrite_multi.py /path/to/laser       --out-dir /path/to/bp_output       --skip-existing
+Use a compute allocation for conversions. The batch script activates `IFE_AmSC`
+and runs the same `convert_laser.py` entrypoint. For a directory conversion:
 
-Useful options:
+```bash
+export LASER_DATA_ROOT=/path/to/acquisition_directory
+mkdir -p logs
+sbatch --output=logs/convert-%j.out --error=logs/convert-%j.err convert_laser.slurm
+```
 
-- --recursive: recursively search approved date and target_data roots.
-- --strict: fail on optional shape or classification problems.
-- --stop-on-error: stop immediately instead of continuing with other runs.
-- --no-overwrite: fail if an output already exists.
-- --skip-existing: leave existing outputs untouched.
+The script uses `LASER_BP_OUT_DIR` set above. Without overrides, its input is the
+laser data root and its output is that root's `bp_output/` directory.
+`LASER_SHIM_DIR` selects another converter location, and `LASER_CONDA_ENV` selects
+another environment. Adjust the account, time limit, and resources for your allocation.
 
-## openPMD organization
+For prepared batches, `LASER_RUN_MANIFEST` selects a JSON manifest whose `runs`
+list contains each run's `sourceFiles`. Submit it as a Slurm array; each task index
+selects one logical run, including all its overflow segments. The submitted full
+conversion batch uses this mode, with manifests and job records under `logs/`.
 
-Series-level attributes contain standard openPMD metadata plus colon-namespaced Phoenix metadata for provenance, facility, system settings, experiment settings, and run information.
+Check jobs with `squeue -u "$USER"` and read their `.out` and `.err` files for
+progress or failures.
 
-Each iteration contains time, dt, eventIndex, sourceEventIndex, sourceFileIndex, sourceFileName, shotNumber when available, recorderEpoch, eventAcquisitionDuration, and fullSystemShot.
+## Schema reference
 
-Event-varying data are written as openPMD meshes. The logical hierarchy is retained in each mesh schemaPath attribute, while physical record names use underscore-safe names. Supported namespaces include laser, timing, digitizer, oscilloscope, camera, thermal, environment, vacuum, vibration, target, diagnostic, scan, and unmapped.
+The laser and target outlines are maintained in the two tabs of the
+[schema design document](https://docs.google.com/document/d/1afJG_XUnUa_jOIDKMpQ9RwkARvQwvRgTSCxmgMvF2bc/edit?tab=t.acypkvuzhqht).
 
-Variables are discovered independently for each run; a run is not required to contain every known quantity.
+## Inspect a converted file
 
-## Provenance for rollover runs
-
-Every contributing source file receives an indexed provenance entry with its name, URI, file role, segment index, allocated and recorded event counts, HDF5 root attributes, PV manifest, and image manifest. Aggregated run metadata includes sourceFileCount, rolloverSegmentCount, recordedEventCount, validEventCount, and unusedAllocatedEventCount.
-
-## Files
-
-- laserWrite_multi.py: production discovery, run grouping, segment ordering, and batch orchestration.
-- laserWrite.py: loads one or more source segments into normalized models.
-- metadata.py: parses heterogeneous Phoenix HDF5 structures and constructs metadata.
-- variable_discovery.py: catalogs present variables and validates mesh-name collisions.
-- writer.py: writes Series metadata, continuous iterations, and mesh records.
-- utils.py: shared naming, HDF5, metadata, and openPMD helpers.
-- convert_laser.slurm: NERSC batch entry point.
-- count_outputs.py: counts BP5 run Series and recorded events.
-- compression_sweep.py and compression/: compression experiments, not part of normal conversion.
-
-## Validation and inspection
-
-Check source syntax:
-
-    python -m py_compile laserWrite_multi.py laserWrite.py writer.py utils.py metadata.py variable_discovery.py count_outputs.py
-    bash -n convert_laser.slurm
-
-Count completed Series and events:
-
-    python count_outputs.py /global/cfs/cdirs/m3239/2026_FES-AmSC/data/laser/bp_output
-
-Inspect a BP5 Series:
-
-    bpls -la /path/to/run-<run_id>-<date>.bp5 | less
-
-ADIOS2 StatsLevel 1 is enabled, so bpls can expose stored per-variable statistics such as minima and maxima.
-
-## Rerun caution
-
-The supplied Slurm job skips existing outputs. After a schema or rollover-grouping change, use a clean output directory or intentionally remove only the affected BP5 Series before resubmitting. The converter does not modify raw HDF5 inputs.
+Open `tests/acquisition_validation.ipynb` with the `IFE_AmSC` kernel. Set only
+`BP5_FILE` to one completed `.bp5` output and Run All. The notebook finds the
+original HDF5 file(s) from its provenance, compares every recorded event, prints
+the complete stored metadata/schema values, and plots source/output comparisons.
+The recorded source paths must remain accessible. Developer checks live in
+`tests/developer/`; old generated reports are kept under ignored `logs/`.

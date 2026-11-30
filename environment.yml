@@ -1,4 +1,4 @@
-name: IFE_AmSC
+name: IFE
 channels:
   - conda-forge
 dependencies:
@@ -36,6 +36,8 @@ dependencies:
   # Package development and testing
   - pytest
   - python-build
+  - cmake>=3.24,<4
+  - ninja
   - twine
   - pip
 
@@ -43,7 +45,8 @@ dependencies:
   # consistently supported there for the RHINO workflows on NERSC.
   - pip:
       - adios2==2.12.1.1001
-      - hpc-campaign==0.7.0
+      # Supplies the index CLI absent from the PyPI 0.7.0 release.
+      - hpc-campaign @ git+https://github.com/ornladios/hpc-campaign.git@df0502c90fb28312004be319dc672dd4f1e08ff8
       - fastmcp
       - starlette
       - mlflow
